@@ -6,7 +6,8 @@ __pycache__/
 .Python
 env/
 venv/
-ENV/
+.env/
+.venv/
 env.bak/
 venv.bak/
 .DS_Store
