@@ -28,12 +28,6 @@ pyvenv.cfg
 *.swo
 *~
 
-# Project specific
-.env
-sessions/
-logs/
-*.log
-
 # OS
 .DS_Store
 Thumbs.db
