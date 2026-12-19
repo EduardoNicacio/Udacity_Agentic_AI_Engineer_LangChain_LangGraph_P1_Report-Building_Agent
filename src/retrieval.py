@@ -187,19 +187,32 @@ class SimulatedRetriever:
 
     def retrieve_by_keyword(self, query: str, top_k: int = 3) -> List[DocumentChunk]:
         """
-        Simple keyword-based retrieval
+        Simple keyword-based retrieval.
+
+        Also matches document IDs so that queries naming a document
+        (e.g. "What is the total in invoice INV-001?") find it directly
+        instead of relying on the ID appearing in the document body.
         """
         query_lower = query.lower()
-        keywords = query_lower.split()
+        # Normalise tokens so punctuation ("INV-001?") does not defeat matching
+        keywords = [
+            token.strip("?.,!:;\"'()[]")
+            for token in query_lower.split()
+        ]
+        keywords = [token for token in keywords if token]
 
         results = []
         for doc in self.documents.values():
             content_lower = doc.content.lower()
             title_lower = doc.title.lower()
+            doc_id_lower = doc.doc_id.lower()
 
             # Calculate simple relevance score
             score = 0.0
             for keyword in keywords:
+                # Exact document ID match dominates the other signals
+                if keyword == doc_id_lower:
+                    score += 5.0
                 # Check title (higher weight)
                 if keyword in title_lower:
                     score += 2.0

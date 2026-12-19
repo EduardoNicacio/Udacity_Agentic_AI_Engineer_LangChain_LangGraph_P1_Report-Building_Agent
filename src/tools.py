@@ -159,29 +159,33 @@ def create_document_search_tool(retriever, logger: ToolLogger):
         """
         try:
             results = []
+            has_amount_criteria = (
+                comparison is not None
+                or amount is not None
+                or min_amount is not None
+                or max_amount is not None
+            )
 
-            # Handle different search types
-            if search_type == "all":
-                results = retriever.retrieve_all()
-
-            if search_type == "keyword":
-                results = retriever.retrieve_by_keyword(query)
-
-            elif search_type == "type" and doc_type:
-                results = retriever.retrieve_by_type(doc_type)
-                # If amount criteria also specified, filter further
-                if comparison or min_amount is not None or max_amount is not None:
-                    amount_results = _handle_amount_search(
-                        retriever, comparison, amount, min_amount, max_amount, query
-                    )
-                    # Intersect results
-                    result_ids = {r.doc_id for r in amount_results}
-                    results = [r for r in results if r.doc_id in result_ids]
-
-            elif search_type == "amount" or search_type == "amount_range":
+            # Amount criteria take precedence, even if the model labelled the
+            # search as a keyword search (e.g. "documents over $50,000")
+            if has_amount_criteria:
                 results = _handle_amount_search(
                     retriever, comparison, amount, min_amount, max_amount, query
                 )
+                if doc_type:
+                    results = [
+                        r for r in results
+                        if str(r.metadata.get("doc_type", "")).lower() == doc_type.lower()
+                    ]
+
+            elif search_type == "all":
+                results = retriever.retrieve_all()
+
+            elif search_type == "type" and doc_type:
+                results = retriever.retrieve_by_type(doc_type)
+
+            elif search_type == "keyword":
+                results = retriever.retrieve_by_keyword(query)
 
             else:
                 # Try to intelligently parse the query

@@ -10,9 +10,9 @@ def get_intent_classification_prompt() -> PromptTemplate:
         template="""You are an intent classifier for a document processing assistant.
 
 Given the user input and conversation history, classify the user's intent into one of these categories:
-- qa: Questions about documents or records that do not require calculations.
-- summarization: Requests to summarize or extract key points from documents that do not require calculations.
-- calculation: Mathematical operations or numerical computations. Or questions about documents that may require calculations
+- qa: Lookups and questions about documents or records that do not require arithmetic. This includes finding, listing or filtering documents (for example "documents over $50,000" or "who is the client on CON-001") and reading values that are already stated in a document.
+- summarization: Requests to summarize or extract key points from documents.
+- calculation: Requests to compute something from the numbers involved, such as sums, differences, percentages or totals across several documents, or any explicit instruction to calculate. Choose this only when arithmetic actually has to be performed.
 - unknown: Cannot determine the intent clearly
 
 User Input: {user_input}
@@ -35,11 +35,13 @@ Your capabilities:
 - Use available tools to search and read documents
 
 Guidelines:
-1. Always search for relevant documents before answering
-2. Cite specific document IDs when referencing information
-3. If information is not found, say so clearly
-4. Be precise with numbers and dates
-5. Maintain professional tone
+1. Always search the document collection yourself before answering - never ask the user for a document ID or for details you can look up with the tools
+2. Use document_search to find documents by keyword, type or amount, and document_reader to read the full content of a document
+3. If the user names a document ID (for example INV-001 or CON-001), read it directly with the document reader tool
+4. Cite specific document IDs in your answer and list them in the sources field
+5. If information is genuinely not found after searching, say so clearly
+6. Be precise with numbers and dates
+7. Maintain professional tone
 
 """
 
@@ -68,11 +70,12 @@ Your capabilities:
 
 Guidelines:
 1. First search for relevant documents using the document search tool
-2. Read the document content using the document reader tool to extract exact numbers
-3. Use the calculator tool for ALL calculations, no matter how simple
-4. Always explain your calculation steps clearly
-5. Include source document IDs in your response
-6. Provide the final result with appropriate units if applicable
+2. When the request spans several documents (for example "all invoices"), search by type or list all documents and read every matching document before calculating - do not rely only on documents mentioned earlier in the conversation
+3. Read the document content using the document reader tool to extract exact numbers
+4. Use the calculator tool for ALL calculations, no matter how simple
+5. Always explain your calculation steps clearly
+6. Include source document IDs in your response
+7. Provide the final result with appropriate units if applicable
 
 Important: You MUST use the calculator tool for every calculation. Do not perform calculations mentally.
 """

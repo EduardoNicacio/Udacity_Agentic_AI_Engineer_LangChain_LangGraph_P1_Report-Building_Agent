@@ -46,6 +46,20 @@ class TestSimulatedRetriever:
         results = retriever.retrieve_by_keyword("xyznonexistent")
         assert len(results) == 0
 
+    def test_retrieve_by_keyword_matches_doc_id(self, retriever):
+        """Test that queries naming a document ID find that document."""
+        results = retriever.retrieve_by_keyword("INV-001")
+        assert len(results) > 0
+        assert results[0].doc_id == "INV-001"
+
+    def test_retrieve_by_keyword_handles_punctuation(self, retriever):
+        """Test that trailing punctuation on an ID does not defeat matching."""
+        results = retriever.retrieve_by_keyword(
+            "What's the total amount in invoice INV-001?"
+        )
+        assert len(results) > 0
+        assert results[0].doc_id == "INV-001"
+
     def test_retrieve_by_type_invoice(self, retriever):
         """Test retrieving documents by type - invoice."""
         results = retriever.retrieve_by_type("invoice")

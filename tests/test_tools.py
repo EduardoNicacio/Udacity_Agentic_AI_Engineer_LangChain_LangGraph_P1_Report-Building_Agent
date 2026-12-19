@@ -5,13 +5,26 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 import pytest
-from tools import create_calculator_tool, ToolLogger
+from tools import create_calculator_tool, create_document_search_tool, ToolLogger
+from retrieval import SimulatedRetriever
 
 
 @pytest.fixture
 def tool_logger():
     """Create a ToolLogger instance for testing."""
     return ToolLogger(logs_dir="./test_logs")
+
+
+@pytest.fixture
+def retriever():
+    """Create a SimulatedRetriever instance for testing."""
+    return SimulatedRetriever()
+
+
+@pytest.fixture
+def document_search(tool_logger, retriever):
+    """Create a document search tool instance for testing."""
+    return create_document_search_tool(retriever, tool_logger)
 
 
 @pytest.fixture
@@ -122,3 +135,31 @@ class TestToolLogger:
         tool_logger.log_tool_use("tool3", {}, {})
         logs = tool_logger.get_logs()
         assert len(logs) == 3
+
+
+class TestDocumentSearchTool:
+    """Tests for the document search tool."""
+
+    def test_amount_criteria_override_keyword_search_type(self, document_search):
+        """Amount filters apply even when the model labels the search 'keyword'."""
+        output = document_search.invoke({
+            "query": "amounts over $50,000",
+            "search_type": "keyword",
+            "comparison": "over",
+            "amount": 50000.0,
+        })
+        assert "INV-003" in output
+        assert "CON-001" in output
+        assert "INV-002" in output
+        assert "INV-001" not in output
+        assert "CLM-001" not in output
+
+    def test_search_type_all_returns_every_document(self, document_search):
+        """An 'all' search must not be overwritten by query parsing."""
+        output = document_search.invoke({
+            "query": "all documents",
+            "search_type": "all",
+        })
+        assert "INV-001" in output
+        assert "CON-001" in output
+        assert "CLM-001" in output

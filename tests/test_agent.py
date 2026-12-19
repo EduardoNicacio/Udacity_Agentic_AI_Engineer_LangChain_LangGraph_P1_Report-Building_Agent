@@ -6,14 +6,18 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 import pytest
 from unittest.mock import MagicMock, patch
-from langchain_core.messages import HumanMessage, AIMessage
+from datetime import datetime
+from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 
 from agent import (
     AgentState, should_continue, create_workflow, classify_intent,
-    qa_agent, summarization_agent, calculation_agent, update_memory
+    qa_agent, summarization_agent, calculation_agent, update_memory,
+    _stamp_structured_response, _last_calculator_output,
+    _validate_calculation_result, _generate_structured_response,
+    _messages_since_last_human,
 )
-from schemas import UserIntent
+from schemas import UserIntent, AnswerResponse, CalculationResponse
 
 
 class TestAgentState:
@@ -167,3 +171,184 @@ class TestClassifyIntent:
         result = classify_intent(state, config)
 
         assert result["next_step"] == "qa_agent"
+
+
+class TestStampStructuredResponse:
+    """Tests for replacing model-supplied timestamps."""
+
+    def test_replaces_model_supplied_timestamp(self):
+        """The timestamp must be regenerated instead of trusted from the model."""
+        stale = datetime(2023, 10, 4, 14, 30)
+        response = AnswerResponse(question="q", answer="a", timestamp=stale)
+        result = {"structured_response": response}
+
+        before = datetime.now()
+        _stamp_structured_response(result)
+
+        assert result["structured_response"].timestamp >= before
+        assert result["structured_response"].timestamp != stale
+
+    def test_ignores_missing_structured_response(self):
+        """Results without a structured response are returned unchanged."""
+        result = {"messages": []}
+        assert _stamp_structured_response(result) is result
+
+
+class TestLastCalculatorOutput:
+    """Tests for reading the latest calculator tool call."""
+
+    def _messages(self, expression="22000 + 69300 + 214500", output="305800"):
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[{
+                    "name": "calculator",
+                    "args": {"expression": expression},
+                    "id": "call-1",
+                }],
+            ),
+            ToolMessage(content=output, name="calculator", tool_call_id="call-1"),
+        ]
+
+    def test_returns_expression_and_result(self):
+        """The expression and numeric output are both extracted."""
+        expression, result = _last_calculator_output(self._messages())
+        assert expression == "22000 + 69300 + 214500"
+        assert result == 305800.0
+
+    def test_returns_none_without_calculator_call(self):
+        """No calculator call means nothing to validate against."""
+        assert _last_calculator_output([HumanMessage(content="hi")]) is None
+
+
+class TestValidateCalculationResult:
+    """Tests for checking structured calculations against the calculator."""
+
+    def _messages(self):
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[{
+                    "name": "calculator",
+                    "args": {"expression": "22000 + 69300 + 214500"},
+                    "id": "call-1",
+                }],
+            ),
+            ToolMessage(content="305800", name="calculator", tool_call_id="call-1"),
+        ]
+
+    def test_accepts_matching_result(self):
+        """A result matching the calculator output is left alone."""
+        response = CalculationResponse(
+            expression="22000 + 69300 + 214500",
+            result=305800.0,
+            explanation="ok",
+        )
+        result = {"structured_response": response, "messages": self._messages()}
+
+        with patch("agent.invoke_react_agent") as mock_invoke:
+            validated, tools_used = _validate_calculation_result(
+                result, [], MagicMock(), [], ["calculator"]
+            )
+
+        mock_invoke.assert_not_called()
+        assert validated["structured_response"].result == 305800.0
+        assert tools_used == ["calculator"]
+
+    def test_retries_and_accepts_corrected_result(self):
+        """A mismatched result triggers one corrective re-prompt."""
+        wrong = CalculationResponse(
+            expression="20000 + 69300 + 214500",
+            result=303800.0,
+            explanation="wrong subtotal",
+        )
+        result = {"structured_response": wrong, "messages": self._messages()}
+        corrected = CalculationResponse(
+            expression="22000 + 69300 + 214500",
+            result=305800.0,
+            explanation="fixed",
+        )
+        retry_result = {"structured_response": corrected, "messages": self._messages()}
+
+        with patch("agent.invoke_react_agent",
+                   return_value=(retry_result, ["calculator"])) as mock_invoke:
+            validated, tools_used = _validate_calculation_result(
+                result, [HumanMessage(content="calculate")], MagicMock(), [],
+                ["calculator"]
+            )
+
+        mock_invoke.assert_called_once()
+        assert validated["structured_response"].result == 305800.0
+        assert tools_used == ["calculator"]
+
+    def test_overrides_when_retry_still_mismatched(self):
+        """The calculator value wins if the corrective retry is still wrong."""
+        wrong = CalculationResponse(
+            expression="20000 + 69300 + 214500",
+            result=303800.0,
+            explanation="wrong subtotal",
+        )
+        result = {"structured_response": wrong, "messages": self._messages()}
+        still_wrong = CalculationResponse(
+            expression="20000 + 69300 + 214500",
+            result=303800.0,
+            explanation="still wrong",
+        )
+        retry_result = {"structured_response": still_wrong, "messages": self._messages()}
+
+        with patch("agent.invoke_react_agent",
+                   return_value=(retry_result, ["calculator"])):
+            validated, _ = _validate_calculation_result(
+                result, [HumanMessage(content="calculate")], MagicMock(), [],
+                ["calculator"]
+            )
+
+        assert validated["structured_response"].result == 305800.0
+        assert validated["structured_response"].expression == "22000 + 69300 + 214500"
+
+
+class TestGenerateStructuredResponse:
+    """Tests for producing structured output from the latest turn only."""
+
+    def test_prompt_only_contains_latest_turn(self):
+        """Earlier turns must not be included in the structuring request."""
+        mock_llm = MagicMock()
+        structured = MagicMock()
+        structured.invoke.return_value = "response"
+        mock_llm.with_structured_output.return_value = structured
+
+        messages = [
+            HumanMessage(content="first question"),
+            AIMessage(content="first answer"),
+            HumanMessage(content="latest question"),
+            AIMessage(content="", tool_calls=[{
+                "name": "document_search",
+                "args": {"query": "x"},
+                "id": "call-1",
+            }]),
+            ToolMessage(content="tool output text", name="document_search",
+                        tool_call_id="call-1"),
+            AIMessage(content="latest answer"),
+        ]
+
+        output = _generate_structured_response(AnswerResponse, messages, mock_llm)
+
+        assert output == "response"
+        prompt = structured.invoke.call_args[0][0][0].content
+        assert "latest question" in prompt
+        assert "latest answer" in prompt
+        assert "tool output text" in prompt
+        assert "first question" not in prompt
+        assert "first answer" not in prompt
+
+    def test_messages_since_last_human(self):
+        """Only messages after the final human message are returned."""
+        messages = [
+            HumanMessage(content="first"),
+            AIMessage(content="first answer"),
+            HumanMessage(content="latest"),
+            AIMessage(content="latest answer"),
+        ]
+        tail = _messages_since_last_human(messages)
+        assert len(tail) == 1
+        assert tail[0].content == "latest answer"
